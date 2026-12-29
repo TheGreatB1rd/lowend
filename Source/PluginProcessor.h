@@ -59,7 +59,7 @@ class LowendAudioProcessor : public juce::AudioProcessor {
     float density = 0.50f;
     float monoFreq = 120.0f;
     float ceilingDb = -0.3f;
-    bool autoGain = true;
+    bool autoGain = false;
   };
   Snapshot captureSnapshot() const;
   void applySnapshot(const Snapshot& s);

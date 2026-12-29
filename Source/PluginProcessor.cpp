@@ -12,12 +12,12 @@ LowendAudioProcessor::LowendAudioProcessor()
       apvts(*this, nullptr, "LOWEND_PARAMS", createParameterLayout()) {
   slotA_ = captureSnapshot();
   slotB_.mode = 1; // Default B slot = Tight 808 punch comparison
-  slotB_.boost = 0.62f;
-  slotB_.clarity = 0.50f;
-  slotB_.density = 0.65f;
+  slotB_.boost = 0.72f;
+  slotB_.clarity = 0.58f;
+  slotB_.density = 0.68f;
   slotB_.monoFreq = 130.0f;
   slotB_.ceilingDb = -0.3f;
-  slotB_.autoGain = true;
+  slotB_.autoGain = false;
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout LowendAudioProcessor::createParameterLayout() {
@@ -41,7 +41,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout LowendAudioProcessor::create
       juce::ParameterID("CeilingDb", 1), "Ceiling",
       juce::NormalisableRange<float>(-6.0f, -0.3f, 0.1f), -0.3f));
   layout.add(std::make_unique<juce::AudioParameterBool>(
-      juce::ParameterID("AutoGain", 1), "Auto Gain", true));
+      juce::ParameterID("AutoGain", 1), "Auto Gain", false));
   layout.add(std::make_unique<juce::AudioParameterBool>(
       juce::ParameterID("Bypass", 1), "Bypass", false));
   return layout;

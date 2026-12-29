@@ -272,7 +272,7 @@ LowendAudioProcessorEditor::LowendAudioProcessorEditor(LowendAudioProcessor& p)
   addAndMakeVisible(monoFreqVal_);
   addAndMakeVisible(ceilingVal_);
 
-  autoGainToggle_.setButtonText(u8("Авто-громкость (честный уровень)"));
+  autoGainToggle_.setButtonText(u8("Честный уровень (A/B)"));
   addAndMakeVisible(autoGainToggle_);
 
   rmsReadout_.setFont(juce::Font(11.5f, juce::Font::plain));
@@ -337,9 +337,11 @@ void LowendAudioProcessorEditor::timerCallback() {
   const float inDb = processor_.getInRmsDb();
   const float outDb = processor_.getOutRmsDb();
   const float pkDb = processor_.getPeakDb();
+  const float deltaDb = outDb - inDb;
+  const juce::String deltaStr = (deltaDb >= 0.0f ? "+" : "") + juce::String(deltaDb, 1);
   rmsReadout_.setText(
-      u8("Вход ") + juce::String(inDb, 1) + u8("  ·  Выход ") + juce::String(outDb, 1)
-          + u8("  ·  Пик ") + juce::String(pkDb, 1) + u8(" дБ"),
+      u8("Вход ") + juce::String(inDb, 1) + u8(" → ") + juce::String(outDb, 1)
+          + u8(" (") + deltaStr + u8(") · Пик ") + juce::String(pkDb, 1) + u8(" дБ"),
       juce::dontSendNotification);
 }
 

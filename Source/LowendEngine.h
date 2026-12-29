@@ -34,7 +34,7 @@ struct Params {
   double density = 0.50;     // 0..1 note leveling + smooth soft-clipper tightness
   double monoFreqHz = 120.0; // 60..220 Hz LR4 crossover + mono-maker
   double ceilingDb = -0.3;   // -6.0..-0.3 dBFS strict limiter ceiling
-  bool autoGain = true;      // RMS loudness match (gated so silence/noise is never boosted!)
+  bool autoGain = false;     // Optional RMS loudness match for honest A/B comparison (OFF by default so bass gets louder!)
   bool bypass = false;       // Click-free bypass
 };
 
@@ -53,7 +53,7 @@ struct ModeProfile {
   double excHighHz;      // Harmonic exciter bandpass upper edge
   double evenMix;        // Warm 2nd-order octave richness
   double oddMix;         // Punchy 3rd-order articulation
-  double softClipMix;    // Smooth soft-clipper share before oversampled limiter
+  double softClipMix;    // Smooth C2 soft-clipper share before oversampled limiter
   double limSlowRelMs;   // Sub-safe slow limiter release
   double limFastRelMs;   // Transient fast limiter recovery
   bool isMaster;         // Master bus keeps gentle full-band balance
@@ -61,13 +61,13 @@ struct ModeProfile {
 
 constexpr std::array<ModeProfile, 4> kModes = {{
   // 0: Сбалансированный (universal bass/synth low end)
-  {28.0, 78.0, 4.0, 4.6, 285.0, -2.0, -16.0, 3.0, 14.0, 180.0, 90.0, 340.0, 0.72, 0.42, 0.50, 175.0, 38.0, false},
+  {28.0, 78.0, 4.5, 9.0, 285.0, -1.4, -13.0, 2.8, 14.0, 175.0, 90.0, 350.0, 0.80, 0.45, 0.60, 170.0, 36.0, false},
   // 1: Плотный 808 (trap/hip-hop sub & 808 punch, zero buzzing)
-  {26.0, 68.0, 4.8, 6.2, 260.0, -2.6, -19.0, 4.0, 10.0, 165.0, 95.0, 420.0, 0.68, 0.58, 0.65, 160.0, 32.0, false},
+  {26.0, 68.0, 5.5, 11.0, 265.0, -1.8, -15.0, 3.5, 10.0, 160.0, 95.0, 420.0, 0.78, 0.65, 0.72, 155.0, 30.0, false},
   // 2: Живой бас (electric/upright bass, preserves pluck dynamics)
-  {34.0, 88.0, 3.2, 3.6, 305.0, -2.2, -15.0, 2.5, 22.0, 230.0, 110.0, 390.0, 0.78, 0.30, 0.35, 210.0, 48.0, false},
+  {34.0, 88.0, 3.8, 7.5, 305.0, -1.5, -12.0, 2.4, 22.0, 220.0, 110.0, 390.0, 0.85, 0.32, 0.42, 205.0, 46.0, false},
   // 3: Мастер-шина (gentle full-mix low-end lock + transparent peak protection)
-  {25.0, 72.0, 2.4, 2.8, 275.0, -1.2, -13.0, 2.2, 26.0, 240.0, 85.0, 290.0, 0.56, 0.24, 0.30, 220.0, 42.0, true},
+  {25.0, 72.0, 2.8, 5.5, 275.0, -1.0, -11.0, 2.0, 26.0, 235.0, 85.0, 300.0, 0.60, 0.26, 0.38, 215.0, 40.0, true},
 }};
 
 class Smoother {
@@ -278,16 +278,19 @@ class BassSafeLimiter {
     const double fastRelCoef = std::exp(-1.0 / std::max(1.0, rate_ * fastRelMs * 0.001));
     const double atkCoef = 1.0 - std::exp(-1.0 / std::max(1.0, rate_ * 0.00055));
 
-    // C-infinity smooth unity-gain soft-knee saturation (ZERO step jumps or crackle!).
-    const double drive = 1.0 + 0.55 * softClipMix;
-    const double invDrive = 1.0 / drive;
+    // C2-continuous soft-ceiling saturation:
+    // - 100% linear (0 distortion, 0 noise) below the knee
+    // - smoothly approaches FULL 1.0 * ceilSafe (reclaims the 3.8 dB lost by old 1/drive scaling!)
+    const double knee = std::clamp(0.84 - 0.36 * softClipMix, 0.48, 0.88);
+    const double span = 1.0 - knee;
     auto clipDelta = [&](double v) -> double {
       if (softClipMix <= 0.002) return 0.0;
       const double norm = v / ceilSafe;
-      const double sat = std::tanh(norm * drive) * invDrive * ceilSafe;
-      // Smoothstep weight: 0.0 near silence (zero noise!), smoothly reaches softClipMix near peaks.
-      const double w = softClipMix * smoothstep01(std::abs(norm) * 1.15);
-      return (sat - v) * w;
+      const double a = std::abs(norm);
+      if (a <= knee) return 0.0;
+      const double sgn = norm < 0.0 ? -1.0 : 1.0;
+      const double shaped = sgn * (knee + span * std::tanh((a - knee) / span));
+      return (shaped * ceilSafe - v) * softClipMix;
     };
 
     // 2x oversampling ONLY on the nonlinear clip delta -> zero treble rolloff at 12-20 kHz!
@@ -522,7 +525,7 @@ class Engine {
       else compEnv_ = absLow + compRelCoef * (compEnv_ - absLow);
       if (compEnv_ < 1e-12) compEnv_ = 0.0;
 
-      const double threshDb = mp.compThreshDb - 8.0 * density;
+      const double threshDb = mp.compThreshDb - 4.5 * density;
       const double envDb = linToDb(compEnv_);
       double compGainDb = 0.0;
       if (envDb > threshDb) {
@@ -530,45 +533,49 @@ class Engine {
         const double effRatio = 1.0 + (mp.compRatio - 1.0) * (0.25 + 0.75 * density);
         compGainDb = -over * (1.0 - 1.0 / effRatio);
       }
-      // Controlled makeup only when compressing real audible bass (never lifts silence/noise!)
-      const double compMakeupDb = -compGainDb * 0.42 * density;
+      // Full program-aware makeup: keeps bass body full & loud instead of losing 6-9 dB!
+      // Still strictly 0.0 dB when envDb <= threshDb so silence/noise is never lifted.
+      const double compMakeupDb = -compGainDb * (0.76 + 0.16 * density);
       const double compLow = lowM * dbToLin(compGainDb + compMakeupDb);
 
       // 5) PURE Harmonic Bass Exciter ("Читаемость"):
-      //    - h2 is strictly O(x^2) (warm octave richness)
-      //    - h3 is strictly O(x^3) = (x - tanh(x)) (punchy 3rd harmonic with ZERO fundamental/noise leak!)
-      //    - Gated smoothly off below -48 dBFS so silence & tails have ABSOLUTELY ZERO added hiss/noise!
+      //    - h2 is strictly O(x^2) (warm octave richness audible on small speakers/headphones)
+      //    - h3 is strictly O(x^3) = (x - tanh(x)) (punchy 3rd harmonic, zero fundamental/noise leak!)
+      //    - Driven from lowM so loudness stays consistent regardless of compression depth.
+      //    - Gated smoothly off below -50 dBFS so silence & tails have zero added hiss/noise!
       double exc = 0.0;
       if (clarity > 0.005) {
-        const double gate = smoothstep01((envDb + 50.0) / 16.0); // 0 below -50 dBFS, 1 above -34 dBFS
+        const double gate = smoothstep01((envDb + 50.0) / 16.0);
         if (gate > 0.001) {
-          const double xNorm = std::clamp(compLow * (1.8 + 1.5 * clarity), -1.8, 1.8);
-          const double h2 = (xNorm * xNorm) * mp.evenMix * 0.62;
-          const double a = xNorm * 1.45;
-          const double h3 = (a - std::tanh(a)) * mp.oddMix * 0.55; // pure odd harmonic, 0 at small signal!
+          const double xNorm = std::clamp(lowM * (2.2 + 1.8 * clarity), -1.8, 1.8);
+          const double h2 = (xNorm * xNorm) * mp.evenMix * 0.72;
+          const double a = xNorm * 1.60;
+          const double h3 = (a - std::tanh(a)) * mp.oddMix * 0.65;
           const double dcClean = excDc_.processMono(h2 + h3);
-          exc = excLp_.processMono(excHp_.processMono(dcClean)) * (clarity * 1.85 * gate);
+          exc = excLp_.processMono(excHp_.processMono(dcClean)) * (clarity * 2.25 * gate);
         } else {
           exc = excLp_.processMono(excHp_.processMono(excDc_.processMono(0.0)));
         }
       }
 
-      // 6) Keep Boost focused on LOW end (and exciter) so high-frequency hiss is NEVER boosted on bass channels!
+      // 6) Keep Boost focused on LOW end (and exciter) so high-frequency hiss is NEVER boosted on bass channels.
+      //    On Master Bus, lift full band gently ONLY when real audio (> -48 dBFS) is playing.
+      const double curInEst = std::sqrt(std::max(1e-12, inRmsSq_));
+      const double curInDb = linToDb(curInEst);
       const double lowLiftLin = dbToLin(boost * mp.maxLowLiftDb);
-      const double hiLiftLin = mp.isMaster ? dbToLin(boost * 1.2) : 1.0;
+      const double masterGate = smoothstep01((curInDb + 48.0) / 14.0);
+      const double hiLiftLin = mp.isMaster ? dbToLin(boost * 2.6 * masterGate) : 1.0;
       Frame summed = {
         compLow * lowLiftLin + high.l * hiLiftLin + exc,
         compLow * lowLiftLin + high.r * hiLiftLin + exc
       };
       summed = mudDip_.process(subShelf_.process(summed));
 
-      // Gated honest RMS loudness match (Auto-Gain): ONLY tracks real music (> -40 dBFS),
-      // relaxes cleanly to 1.0 on silence/tails so noise floor is NEVER pumped!
-      const double curInEst = std::sqrt(std::max(1e-12, inRmsSq_));
+      // Optional honest RMS loudness match (for A/B tonal comparison WITHOUT loudness bias).
+      // OFF by default so the plugin delivers immediate louder, clip-free bass!
       const double curOutEst = std::sqrt(std::max(1e-12, outRmsSq_));
       if (params_.autoGain && byp < 0.5 && curInEst > 0.010 && curOutEst > 0.005) {
-        const double desired = curInEst * dbToLin(boost * 1.8);
-        const double target = std::clamp(desired / curOutEst, 0.45, 1.45);
+        const double target = std::clamp(curInEst / curOutEst, 0.22, 1.50);
         autoGain_ += agCoef * (target - autoGain_);
       } else {
         autoGain_ += agCoef * (1.0 - autoGain_);
